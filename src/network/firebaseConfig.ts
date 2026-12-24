@@ -10,8 +10,16 @@ export interface FirebaseClientConfig {
 
 const STORAGE_KEY = 'vanguard_zero_firebase_cfg_v1';
 
-// Optional default config — can be populated at build time or at runtime via the in-game Connect Firebase modal
-export const DEFAULT_FIREBASE_CONFIG: Partial<FirebaseClientConfig> = {};
+// Pre-wired live Firebase Realtime Database config (can still be overridden in-game via Connect Firebase modal)
+export const DEFAULT_FIREBASE_CONFIG: FirebaseClientConfig = {
+  apiKey: 'AIzaSyBPq8NQvYD8EBNN-XguFXiuJOnnZmPjAIk',
+  authDomain: 'vanguard-bb604.firebaseapp.com',
+  databaseURL: 'https://vanguard-bb604-default-rtdb.asia-southeast1.firebasedatabase.app',
+  projectId: 'vanguard-bb604',
+  storageBucket: 'vanguard-bb604.firebasestorage.app',
+  messagingSenderId: '53331309166',
+  appId: '1:53331309166:web:7b403e7bb23a756bff6c7f'
+};
 
 export function getFirebaseConfig(): FirebaseClientConfig | null {
   try {
@@ -31,7 +39,7 @@ export function getFirebaseConfig(): FirebaseClientConfig | null {
     DEFAULT_FIREBASE_CONFIG.databaseURL &&
     DEFAULT_FIREBASE_CONFIG.projectId
   ) {
-    return DEFAULT_FIREBASE_CONFIG as FirebaseClientConfig;
+    return DEFAULT_FIREBASE_CONFIG;
   }
   return null;
 }
