@@ -44,14 +44,14 @@ export class EnvironmentBuilder {
     group.add(silhouette);
 
     let sunColor = 0xffd2a1;
-    let sunIntensity = 3.0;
+    let sunIntensity = 3.35;
     let sunPos = new THREE.Vector3(65, 58, -45);
     let hemiSky = 0xffc99e;
     let hemiGround = 0x3b3532;
     let hemiIntensity = 1.0;
     let fogColor = 0xc98b63;
-    let fogNear = 46;
-    let fogFar = 180;
+    let fogNear = 62;
+    let fogFar = 205;
 
     if (mapId === 'neon_district') {
       sunColor = 0x76b2ff;
@@ -61,8 +61,8 @@ export class EnvironmentBuilder {
       hemiGround = 0x1a122e;
       hemiIntensity = 1.05;
       fogColor = 0x0b1021;
-      fogNear = 30;
-      fogFar = 140;
+      fogNear = 44;
+      fogFar = 165;
     } else if (mapId === 'desert_outpost') {
       sunColor = 0xfff3d6;
       sunIntensity = 3.35;
@@ -71,8 +71,8 @@ export class EnvironmentBuilder {
       hemiGround = 0xb58d58;
       hemiIntensity = 1.1;
       fogColor = 0xdac19c;
-      fogNear = 52;
-      fogFar = 190;
+      fogNear = 68;
+      fogFar = 220;
     }
 
     scene.fog = new THREE.Fog(fogColor, fogNear, fogFar);
@@ -87,7 +87,7 @@ export class EnvironmentBuilder {
     sunLight.shadow.mapSize.height = shadowRes;
     sunLight.shadow.camera.near = 10;
     sunLight.shadow.camera.far = 220;
-    const d = 68;
+    const d = 48;
     sunLight.shadow.camera.left = -d;
     sunLight.shadow.camera.right = d;
     sunLight.shadow.camera.top = d;
@@ -104,7 +104,7 @@ export class EnvironmentBuilder {
     group.add(fillLight);
 
     // Atmospheric weather / ambient particles (embers, rain, desert dust)
-    const particleCount = quality === 'high' ? 420 : quality === 'medium' ? 220 : 0;
+    const particleCount = quality === 'high' ? 280 : quality === 'medium' ? 110 : 0;
     let particles: THREE.Points | null = null;
     if (particleCount > 0) {
       const positions = new Float32Array(particleCount * 3);
@@ -277,6 +277,8 @@ export class EnvironmentBuilder {
       const mesh = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
       mesh.position.set(Math.cos(ang) * radius, h * 0.5 - 6, Math.sin(ang) * radius);
       mesh.lookAt(0, mesh.position.y, 0);
+      mesh.matrixAutoUpdate = false;
+      mesh.updateMatrix();
       ring.add(mesh);
 
       if (mapId === 'neon_district' && i % 2 === 0) {

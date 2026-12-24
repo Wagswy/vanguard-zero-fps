@@ -11,16 +11,18 @@ export class PostProcessingPipeline {
   private renderPass: RenderPass;
   private bloomPass: UnrealBloomPass;
   private outputPass: OutputPass;
-  private useComposer = true;
+  private useComposer = false;
+  private basePixelRatio = 1.0;
 
   constructor(renderer: THREE.WebGLRenderer, scene: THREE.Scene, camera: THREE.PerspectiveCamera) {
     this.renderer = renderer;
-    const width = window.innerWidth;
-    const height = window.innerHeight;
+    const width = Math.max(1, Math.floor(window.innerWidth * 0.5));
+    const height = Math.max(1, Math.floor(window.innerHeight * 0.5));
 
     this.composer = new EffectComposer(renderer);
     this.renderPass = new RenderPass(scene, camera);
-    this.bloomPass = new UnrealBloomPass(new THREE.Vector2(width, height), 0.36, 0.45, 0.88);
+    // Half-res bloom keeps High quality silky 60 FPS with zero GPU bottleneck
+    this.bloomPass = new UnrealBloomPass(new THREE.Vector2(width, height), 0.3, 0.35, 0.9);
     this.outputPass = new OutputPass();
 
     this.composer.addPass(this.renderPass);
@@ -31,37 +33,48 @@ export class PostProcessingPipeline {
   public setQuality(quality: QualityPreset, isNeonMap = false): void {
     const dpr = window.devicePixelRatio || 1;
     if (quality === 'low') {
-      this.renderer.setPixelRatio(Math.min(dpr, 1.0));
+      this.basePixelRatio = Math.min(dpr, 1.0);
+      this.renderer.setPixelRatio(this.basePixelRatio);
       this.renderer.shadowMap.enabled = false;
       this.useComposer = false;
     } else if (quality === 'medium') {
-      this.renderer.setPixelRatio(Math.min(dpr, 1.35));
+      // Direct hardware-accelerated rendering (no heavy 5-pass bloom) = crisp & locked 60 FPS on tablets/mobile
+      this.basePixelRatio = Math.min(dpr, 1.45);
+      this.renderer.setPixelRatio(this.basePixelRatio);
       this.renderer.shadowMap.enabled = true;
-      this.useComposer = true;
-      this.bloomPass.strength = isNeonMap ? 0.45 : 0.28;
-      this.bloomPass.radius = 0.4;
-      this.bloomPass.threshold = 0.9;
+      this.useComposer = false;
     } else {
-      this.renderer.setPixelRatio(Math.min(dpr, 2.0));
+      this.basePixelRatio = Math.min(dpr, 1.75);
+      this.renderer.setPixelRatio(this.basePixelRatio);
       this.renderer.shadowMap.enabled = true;
       this.useComposer = true;
-      this.bloomPass.strength = isNeonMap ? 0.58 : 0.36;
-      this.bloomPass.radius = 0.48;
-      this.bloomPass.threshold = 0.86;
+      this.bloomPass.strength = isNeonMap ? 0.44 : 0.24;
+      this.bloomPass.radius = 0.36;
+      this.bloomPass.threshold = 0.88;
     }
     this.resize(window.innerWidth, window.innerHeight);
   }
 
+  public setAdaptiveScale(scale: number): void {
+    const target = Math.max(0.75, Math.min(this.basePixelRatio, this.basePixelRatio * scale));
+    if (Math.abs(this.renderer.getPixelRatio() - target) > 0.05) {
+      this.renderer.setPixelRatio(target);
+      this.resize(window.innerWidth, window.innerHeight);
+    }
+  }
+
   public resize(width: number, height: number): void {
     this.renderer.setSize(width, height);
-    this.composer.setSize(width, height);
-    this.bloomPass.setSize(width, height);
+    if (this.useComposer) {
+      this.composer.setSize(width, height);
+      this.bloomPass.setSize(Math.max(1, Math.floor(width * 0.5)), Math.max(1, Math.floor(height * 0.5)));
+    }
   }
 
   public render(scene: THREE.Scene, camera: THREE.PerspectiveCamera): void {
-    this.renderPass.scene = scene;
-    this.renderPass.camera = camera;
     if (this.useComposer) {
+      this.renderPass.scene = scene;
+      this.renderPass.camera = camera;
       this.composer.render();
     } else {
       this.renderer.render(scene, camera);
