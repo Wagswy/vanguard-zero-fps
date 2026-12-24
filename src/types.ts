@@ -24,11 +24,11 @@ export type CamoId =
   | 'cyber_neon';
 
 export interface WeaponStats {
-  damage: number;       // 0-100 display bar
-  fireRate: number;     // 0-100 display bar
-  accuracy: number;     // 0-100 display bar
-  range: number;        // 0-100 display bar
-  mobility: number;     // 0-100 display bar
+  damage: number;
+  fireRate: number;
+  accuracy: number;
+  range: number;
+  mobility: number;
 }
 
 export interface WeaponDefinition {
@@ -83,6 +83,8 @@ export interface GameSettings {
   crosshair: CrosshairStyle;
   masterVolume: number;
   showFps: boolean;
+  autoFire: boolean;
+  aimAssist: boolean;
 }
 
 export interface MatchConfig {
@@ -140,7 +142,7 @@ export interface CaptureZoneState {
   z: number;
   radius: number;
   owner: TeamId | 'neutral';
-  progress: number; // -100 (bravo) to +100 (alpha)
+  progress: number;
   contested: boolean;
 }
 

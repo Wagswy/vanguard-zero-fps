@@ -50,6 +50,8 @@ export function loadSavedSettings(isTouch: boolean): GameSettings {
         crosshair: 'dynamic',
         masterVolume: 0.65,
         showFps: true,
+        autoFire: isTouch,
+        aimAssist: isTouch,
         ...JSON.parse(raw)
       };
     }
@@ -63,7 +65,9 @@ export function loadSavedSettings(isTouch: boolean): GameSettings {
     sensitivity: 1.0,
     crosshair: 'dynamic',
     masterVolume: 0.65,
-    showFps: true
+    showFps: true,
+    autoFire: isTouch,
+    aimAssist: isTouch
   };
 }
 
@@ -924,9 +928,54 @@ export class GameEngine {
       }
     }
 
+    // Mobile Touch Aim Assist (gentle magnetism when enemy is inside 6-degree cone) & Auto-Fire
+    let autoFireActive = false;
+    if (this.input.isTouchDevice && (this.settings.aimAssist || this.settings.autoFire)) {
+      const aimDir = new THREE.Vector3(0, 0, -1).applyQuaternion(this.camera.quaternion).normalize();
+      let bestAngle = 0.11; // ~6.3 degrees
+      let bestTarget: PlayerState | null = null;
+      for (const p of this.players.values()) {
+        if (!p.alive || p.isLocal || !this.modeManager!.isEnemy(local, p)) continue;
+        const toEnemy = new THREE.Vector3(p.x - local.x, (p.y + 1.25) - this.camera.position.y, p.z - local.z);
+        const dist = toEnemy.length();
+        if (dist > wDef.range || dist < 0.8) continue;
+        toEnemy.divideScalar(dist);
+        const ang = Math.acos(Math.max(-1, Math.min(1, aimDir.dot(toEnemy))));
+        if (ang < bestAngle) {
+          bestAngle = ang;
+          bestTarget = p;
+        }
+      }
+      if (bestTarget) {
+        if (this.settings.aimAssist) {
+          const dx = bestTarget.x - local.x;
+          const dz = bestTarget.z - local.z;
+          const dy = (bestTarget.y + 1.25) - this.camera.position.y;
+          const desiredYaw = Math.atan2(-dx, -dz);
+          const desiredPitch = Math.atan2(dy, Math.max(0.1, Math.hypot(dx, dz)));
+          const yawDiff = ((desiredYaw - local.yaw + Math.PI * 3) % (Math.PI * 2)) - Math.PI;
+          local.yaw += yawDiff * Math.min(1, dt * 6.5);
+          local.pitch += (desiredPitch - local.pitch) * Math.min(1, dt * 6.5);
+        }
+        if (this.settings.autoFire && bestAngle < 0.045) {
+          // Verify clear line of sight before auto-firing
+          const targetRig = this.remoteRigs.get(bestTarget.id);
+          if (targetRig) {
+            this.raycaster.set(this.camera.position, aimDir);
+            this.raycaster.far = wDef.range;
+            const hits = this.raycaster.intersectObjects([targetRig.bodyGroup, ...this.builtMap!.worldMeshes], true);
+            if (hits.length > 0 && hits[0].object.userData?.playerId === bestTarget.id) {
+              autoFireActive = true;
+            }
+          }
+        }
+      }
+    }
+
+    const effectiveFire = inp.fire || autoFireActive;
     this.fireCooldown = Math.max(0, this.fireCooldown - dt);
-    const canPull = wDef.automatic ? inp.fire : inp.fire && !this.triggerWasDown;
-    this.triggerWasDown = inp.fire;
+    const canPull = wDef.automatic || autoFireActive ? effectiveFire : effectiveFire && !this.triggerWasDown;
+    this.triggerWasDown = effectiveFire;
 
     if (canPull && this.fireCooldown <= 0 && !this.reloading) {
       if (wDef.slot === 'melee') {
@@ -1118,6 +1167,7 @@ export class GameEngine {
       local.shotsHit++;
       this.sound.playHitmarker(anyHeadshot, anyKill);
       this.callbacks.onHitmarker(anyHeadshot, anyKill);
+      if (this.input.isTouchDevice && navigator.vibrate) { navigator.vibrate(anyKill ? 28 : 12); }
     }
   }
 
