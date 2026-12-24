@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { MapId } from '../types';
+import { MapId, QualityPreset } from '../types';
 import { TextureFactory } from '../graphics/TextureFactory';
 import { BuiltMap, MapDefinition } from './MapTypes';
 import { FOUNDRY_MAP } from './FoundryMap';
@@ -29,7 +29,8 @@ export const MAP_LIST: MapDefinition[] = [FOUNDRY_MAP, NEON_DISTRICT_MAP, DESERT
 
 export function buildMapScene(
   mapId: MapId,
-  textures: TextureFactory
+  textures: TextureFactory,
+  quality: QualityPreset = 'medium'
 ): BuiltMap & { pickups: PickupItem[] } {
   const def = MAPS[mapId];
   const group = new THREE.Group();
@@ -44,20 +45,44 @@ export function buildMapScene(
   const floor = new THREE.Mesh(new THREE.BoxGeometry(width, 1, depth), floorMat);
   floor.position.set(0, -0.5, 0);
   floor.receiveShadow = true;
+  floor.matrixAutoUpdate = false;
+  floor.updateMatrix();
   group.add(floor);
   worldMeshes.push(floor);
   colliders.push(new THREE.Box3().setFromObject(floor));
+
+  // Subtle Deadshot.io-style crisp edge accents on cover & architectural blocks
+  const edgeColor =
+    mapId === 'neon_district' ? 0x22d3ee : mapId === 'foundry' ? 0x64748b : 0x927858;
+  const edgeMat = new THREE.LineBasicMaterial({
+    color: edgeColor,
+    transparent: true,
+    opacity: mapId === 'neon_district' ? 0.36 : 0.22
+  });
 
   for (const b of def.blocks) {
     const rx = b.repeatX ?? Math.max(1, Math.round(Math.max(b.w, b.d) / 4));
     const ry = b.repeatY ?? Math.max(1, Math.round(b.h / 4));
     const mat = textures.getMaterial(b.mat, rx, ry);
-    const mesh = new THREE.Mesh(new THREE.BoxGeometry(b.w, b.h, b.d), mat);
+    const geo = new THREE.BoxGeometry(b.w, b.h, b.d);
+    const mesh = new THREE.Mesh(geo, mat);
     mesh.position.set(b.x, b.y + b.h * 0.5, b.z);
-    mesh.castShadow = b.castShadow !== false;
+    // Only larger structures cast shadows on medium/high — keeps shadow pass ultra fast & crisp
+    mesh.castShadow = quality !== 'low' && b.castShadow !== false && (b.h >= 1.2 || b.w >= 2.5);
     mesh.receiveShadow = true;
+    mesh.matrixAutoUpdate = false;
+    mesh.updateMatrix();
     group.add(mesh);
     worldMeshes.push(mesh);
+
+    // Add crisp architectural edge outlines on key medium/tall structures (Deadshot.io visual pop)
+    if (quality !== 'low' && b.h >= 1.0 && b.w <= 22 && b.d <= 22) {
+      const edges = new THREE.LineSegments(new THREE.EdgesGeometry(geo), edgeMat);
+      edges.position.copy(mesh.position);
+      edges.matrixAutoUpdate = false;
+      edges.updateMatrix();
+      group.add(edges);
+    }
 
     if (b.collidable !== false) {
       colliders.push(
@@ -69,18 +94,25 @@ export function buildMapScene(
     }
   }
 
-  // Strategic local point lights + emissive fixture bulbs
-  const fixtureMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
-  for (const l of def.lights) {
-    const pl = new THREE.PointLight(l.color, l.intensity, l.distance, 1.45);
-    pl.position.set(l.x, l.y, l.z);
-    group.add(pl);
+  // Cap real dynamic PointLights per quality tier to eliminate mobile fragment-shader lag
+  const maxPointLights = quality === 'high' ? 4 : quality === 'medium' ? 2 : 0;
+  const fixtureGeo = new THREE.BoxGeometry(0.95, 0.22, 0.95);
+  def.lights.forEach((l, idx) => {
+    if (idx < maxPointLights) {
+      const pl = new THREE.PointLight(l.color, l.intensity * 1.15, l.distance, 1.5);
+      pl.position.set(l.x, l.y, l.z);
+      pl.matrixAutoUpdate = false;
+      pl.updateMatrix();
+      group.add(pl);
+    }
 
-    const bulb = new THREE.Mesh(new THREE.BoxGeometry(0.9, 0.25, 0.9), fixtureMat.clone());
-    (bulb.material as THREE.MeshBasicMaterial).color.setHex(l.color);
+    const bulbMat = new THREE.MeshBasicMaterial({ color: l.color });
+    const bulb = new THREE.Mesh(fixtureGeo, bulbMat);
     bulb.position.set(l.x, l.y + 0.35, l.z);
+    bulb.matrixAutoUpdate = false;
+    bulb.updateMatrix();
     group.add(bulb);
-  }
+  });
 
   // Interactive Tactical Pickups (Medkits & Ammo/Frag Crates) at key arena flanks
   const pickups: PickupItem[] = [];
@@ -99,8 +131,8 @@ export function buildMapScene(
     const glowCol = isMed ? 0x22c55e : 0xf59e0b;
 
     const baseRing = new THREE.Mesh(
-      new THREE.RingGeometry(0.45, 0.65, 20),
-      new THREE.MeshBasicMaterial({ color: glowCol, side: THREE.DoubleSide, transparent: true, opacity: 0.75 })
+      new THREE.RingGeometry(0.45, 0.65, 18),
+      new THREE.MeshBasicMaterial({ color: glowCol, side: THREE.DoubleSide, transparent: true, opacity: 0.78 })
     );
     baseRing.rotation.x = -Math.PI / 2;
     baseRing.position.y = -0.5;
@@ -111,7 +143,7 @@ export function buildMapScene(
       new THREE.MeshStandardMaterial({
         color: isMed ? 0xf8fafc : 0x2a3328,
         emissive: glowCol,
-        emissiveIntensity: 0.45,
+        emissiveIntensity: 0.5,
         metalness: 0.4,
         roughness: 0.35
       })
