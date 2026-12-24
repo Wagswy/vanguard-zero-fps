@@ -47,11 +47,14 @@ export function loadSavedSettings(isTouch: boolean): GameSettings {
         quality: isTouch ? 'medium' : 'high',
         fov: 82,
         sensitivity: 1.0,
+        adsSensitivity: 0.72,
         crosshair: 'dynamic',
         masterVolume: 0.65,
         showFps: true,
         autoFire: isTouch,
         aimAssist: isTouch,
+        touchLayout: 'thumbs',
+        buttonScale: 1.0,
         ...JSON.parse(raw)
       };
     }
@@ -63,11 +66,14 @@ export function loadSavedSettings(isTouch: boolean): GameSettings {
     quality: isTouch ? 'medium' : 'high',
     fov: 82,
     sensitivity: 1.0,
+    adsSensitivity: 0.72,
     crosshair: 'dynamic',
     masterVolume: 0.65,
     showFps: true,
     autoFire: isTouch,
-    aimAssist: isTouch
+    aimAssist: isTouch,
+    touchLayout: 'thumbs',
+    buttonScale: 1.0
   };
 }
 
@@ -125,6 +131,8 @@ export class GameEngine {
   private triggerWasDown = false;
   private adsBlend = 0;
   private recoilOffset = 0;
+  private recoilPitch = 0;
+  private recoilYaw = 0;
   private swayX = 0;
   private swayY = 0;
   private walkBobPhase = 0;
@@ -305,6 +313,7 @@ export class GameEngine {
     this.camera.updateProjectionMatrix();
     this.post.setQuality(this.settings.quality, this.currentMapId === 'neon_district');
     this.vfx.setQuality(this.settings.quality);
+    this.input.applyTouchConfig(this.settings.touchLayout, this.settings.buttonScale);
 
     if (this.envRig) {
       this.envRig.dispose();
@@ -472,6 +481,7 @@ export class GameEngine {
 
   public setPaused(paused: boolean): void {
     this.paused = paused;
+    this.input.setPaused(paused);
     if (paused) {
       this.input.exitPointerLock();
     } else if (this.inMatch) {
@@ -558,6 +568,8 @@ export class GameEngine {
     if (p.isLocal) {
       this.localBody = { x: p.x, y: p.y, z: p.z, vx: 0, vy: 0, vz: 0, onGround: true };
       this.timeSinceDamaged = 10;
+      this.recoilPitch = 0;
+      this.recoilYaw = 0;
       this.resetLocalInventory();
     } else if (p.isBot) {
       this.bots.syncSpawn(p);
@@ -800,12 +812,24 @@ export class GameEngine {
   private stepLocalPlayer(local: PlayerState, inp: ReturnType<InputManager['poll']>, dt: number): void {
     const wDef = WEAPONS[local.weaponId];
 
-    const sensScale =
-      0.0022 *
-      this.settings.sensitivity *
-      (this.adsBlend > 0.6 && wDef.isScoped ? 0.35 : this.adsBlend > 0.6 ? 0.65 : 1.0);
+    const adsMult =
+      this.adsBlend > 0.6 && wDef.isScoped
+        ? 0.36 * (this.settings.adsSensitivity || 0.72)
+        : this.adsBlend > 0.6
+          ? this.settings.adsSensitivity || 0.72
+          : 1.0;
+    const sensScale = 0.0022 * this.settings.sensitivity * adsMult;
     local.yaw -= inp.lookDeltaX * sensScale;
-    local.pitch = Math.max(-1.46, Math.min(1.46, local.pitch - inp.lookDeltaY * sensScale));
+    const pitchDelta = -inp.lookDeltaY * sensScale;
+    // Pulling down while firing smoothly compensates active recoil first
+    if (pitchDelta < 0 && this.recoilPitch > 0) {
+      const cancel = Math.min(this.recoilPitch, -pitchDelta);
+      this.recoilPitch -= cancel;
+      const rem = pitchDelta + cancel;
+      local.pitch = Math.max(-1.46, Math.min(1.46, local.pitch + rem));
+    } else {
+      local.pitch = Math.max(-1.46, Math.min(1.46, local.pitch + pitchDelta));
+    }
 
     if (inp.weaponSlotRequest !== null && this.modeManager?.config.modeId !== 'gungame') {
       let nextSlot = this.slotIndex;
@@ -891,7 +915,7 @@ export class GameEngine {
     this.cameraRoll += (targetRoll - this.cameraRoll) * Math.min(1, dt * 12);
 
     this.camera.position.set(local.x + shakeX, local.y + targetEyeH - this.landingDip + shakeY, local.z);
-    this.camera.rotation.set(local.pitch + this.recoilOffset * 0.45, local.yaw, this.cameraRoll);
+    this.camera.rotation.set(Math.max(-1.48, Math.min(1.48, local.pitch + this.recoilPitch)), local.yaw + this.recoilYaw, this.cameraRoll);
 
     const horizSpeed = Math.hypot(local.vx, local.vz);
     if (this.localBody.onGround && horizSpeed > 1.2 && !isSliding) {
@@ -947,15 +971,15 @@ export class GameEngine {
         }
       }
       if (bestTarget) {
-        if (this.settings.aimAssist) {
+        const userLookMag = Math.hypot(inp.lookDeltaX, inp.lookDeltaY);
+        if (this.settings.aimAssist && userLookMag < 24) {
+          // Gentle horizontal tracking only when not flicking away — never locks or fights thumb control
           const dx = bestTarget.x - local.x;
           const dz = bestTarget.z - local.z;
-          const dy = (bestTarget.y + 1.25) - this.camera.position.y;
           const desiredYaw = Math.atan2(-dx, -dz);
-          const desiredPitch = Math.atan2(dy, Math.max(0.1, Math.hypot(dx, dz)));
           const yawDiff = ((desiredYaw - local.yaw + Math.PI * 3) % (Math.PI * 2)) - Math.PI;
-          local.yaw += yawDiff * Math.min(1, dt * 6.5);
-          local.pitch += (desiredPitch - local.pitch) * Math.min(1, dt * 6.5);
+          const strength = userLookMag > 2 ? 1.8 : 2.6;
+          local.yaw += yawDiff * Math.min(0.14, dt * strength);
         }
         if (this.settings.autoFire && bestAngle < 0.045) {
           // Verify clear line of sight before auto-firing
@@ -996,7 +1020,10 @@ export class GameEngine {
       this.throwGrenade(local);
     }
 
-    this.recoilOffset = Math.max(0, this.recoilOffset - dt * 0.45);
+    this.recoilOffset = Math.max(0, this.recoilOffset - dt * 0.55);
+    const recoilRecover = effectiveFire ? 5.5 : 10.5;
+    this.recoilPitch = Math.max(0, this.recoilPitch - this.recoilPitch * Math.min(1, dt * recoilRecover));
+    this.recoilYaw *= Math.max(0, 1 - dt * 11.0);
     this.swayX += (Math.max(-0.04, Math.min(0.04, -inp.lookDeltaX * 0.0004)) - this.swayX) * Math.min(1, dt * 10);
     this.swayY += (Math.max(-0.03, Math.min(0.03, inp.lookDeltaY * 0.0004)) - this.swayY) * Math.min(1, dt * 10);
 
@@ -1056,8 +1083,11 @@ export class GameEngine {
 
   private fireLocalWeapon(local: PlayerState, wDef: (typeof WEAPONS)[WeaponId]): void {
     this.fireCooldown = 60 / wDef.rpm;
-    this.recoilOffset = Math.min(0.14, this.recoilOffset + wDef.recoilKick);
-    local.pitch = Math.min(1.46, local.pitch + wDef.recoilClimb);
+    this.recoilOffset = Math.min(0.12, this.recoilOffset + wDef.recoilKick * 0.85);
+    const touchMult = this.input.isTouchDevice ? 0.55 : 0.85;
+    const adsRecMult = this.adsBlend > 0.6 ? 0.72 : 1.0;
+    this.recoilPitch = Math.min(0.11, this.recoilPitch + wDef.recoilClimb * touchMult * adsRecMult);
+    this.recoilYaw = Math.max(-0.025, Math.min(0.025, this.recoilYaw + (Math.random() - 0.5) * wDef.recoilClimb * 0.45));
     local.shotsFired++;
 
     this.sound.playGunshot(wDef.soundType, 0);
@@ -1208,7 +1238,7 @@ export class GameEngine {
     victim: PlayerState,
     damage: number,
     headshot: boolean,
-    weaponId: WeaponId
+    weaponId: WeaponId | 'frag_grenade'
   ): boolean {
     if (!victim.alive) return false;
     victim.hp -= damage;
@@ -1248,7 +1278,7 @@ export class GameEngine {
           killerTeam: attacker.team,
           victimName: victim.name,
           victimTeam: victim.team,
-          weaponName: WEAPONS[weaponId]?.name || 'Frag Grenade',
+          weaponName: weaponId === 'frag_grenade' ? 'Frag Grenade' : WEAPONS[weaponId]?.name || 'Frag Grenade',
           headshot,
           timestamp: performance.now()
         });
@@ -1332,7 +1362,7 @@ export class GameEngine {
         if (owner && (p.id === owner.id || this.modeManager!.isEnemy(owner, p))) {
           const falloff = 1 - dist / blastRadius;
           const dmg = Math.round(120 * falloff);
-          this.applyDamage(owner, p, dmg, false, 'ar_vx47');
+          this.applyDamage(owner, p, dmg, false, 'frag_grenade');
           // Physical blast knockback impulse on local player
           if (p.isLocal && dist > 0.1) {
             this.localBody.vx += (dx / dist) * 11 * falloff;

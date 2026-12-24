@@ -6,7 +6,8 @@ import {
   MatchConfig,
   ModeId,
   PlayerState,
-  QualityPreset
+  QualityPreset,
+  TouchLayoutPreset
 } from '../types';
 import { GameEngine } from '../engine/GameEngine';
 import { MAP_LIST, MAPS } from '../maps/MapRegistry';
@@ -35,6 +36,9 @@ export class MenuUI {
 
     const fbConfigured = this.engine.network.isConfigured();
     const isTouch = this.engine.input.isTouchDevice;
+    const isTablet = this.engine.input.isTabletDevice;
+    const deviceLabel = isTablet ? 'TABLET HUD' : isTouch ? 'MOBILE TOUCH' : 'DESKTOP';
+    const layoutLabel = this.engine.settings.touchLayout === 'claw' ? '4-FINGER CLAW' : '2-THUMB';
     const screen = document.createElement('div');
     screen.className = 'menu-screen';
     screen.innerHTML = `
@@ -43,11 +47,13 @@ export class MenuUI {
           <div class="brand-badge">V0</div>
           <div>
             <div class="brand-title">VANGUARD ZERO</div>
-            <div class="brand-sub">TACTICAL 3D FPS // ${isTouch ? 'MOBILE TOUCH' : 'DESKTOP'}</div>
+            <div class="brand-sub">TACTICAL 3D FPS // ${deviceLabel}</div>
           </div>
         </div>
         <div class="topbar-pills">
           <div class="status-pill"><strong>${this.engine.settings.playerName}</strong></div>
+          ${isTouch ? `<button type="button" class="status-pill pill-btn" id="btn-layout-pill">HUD <strong>${layoutLabel}</strong></button>` : ''}
+          ${isTouch ? `<button type="button" class="status-pill pill-btn" id="btn-fs-pill"><strong>FULLSCREEN</strong></button>` : ''}
           <div class="status-pill">GFX <strong>${this.engine.settings.quality.toUpperCase()}</strong></div>
           <div class="status-pill ${fbConfigured ? 'online' : ''}" id="btn-fb-pill" style="cursor:pointer;">
             <strong>${fbConfigured ? 'ONLINE LIVE' : 'CONNECT FIREBASE'}</strong>
@@ -112,7 +118,11 @@ export class MenuUI {
       </div>
 
       <div class="menu-footer">
-        <div>WASD MOVE · SHIFT+C SLIDE · RMB ADS · G FRAG · 1-3 SWAP · TAB SCOREBOARD</div>
+        <div>${
+          isTouch
+            ? 'DRAG RIGHT FIRE TO AIM WHILE SHOOTING · LEFT STICK AUTO-SPRINT · SWITCH 2-THUMB / 4-FINGER CLAW'
+            : 'WASD MOVE · SHIFT+C SLIDE · RMB ADS · G FRAG · 1-3 SWAP · TAB SCOREBOARD'
+        }</div>
         <div>PROCEDURAL PBR · WEBRTC + FIREBASE</div>
       </div>
     `;
@@ -148,6 +158,20 @@ export class MenuUI {
     });
     screen.querySelector('#btn-settings')!.addEventListener('click', () => this.openSettingsModal());
     screen.querySelector('#btn-fb-pill')!.addEventListener('click', () => this.openFirebaseModal());
+    screen.querySelector('#btn-layout-pill')?.addEventListener('click', () => {
+      this.engine.sound.unlock();
+      this.engine.sound.playUiClick();
+      const nextLayout: TouchLayoutPreset = this.engine.settings.touchLayout === 'claw' ? 'thumbs' : 'claw';
+      this.engine.applySettings({ ...this.engine.settings, touchLayout: nextLayout });
+      this.renderMainMenu();
+    });
+    screen.querySelector('#btn-fs-pill')?.addEventListener('click', () => {
+      if (!document.fullscreenElement) {
+        document.documentElement.requestFullscreen?.().catch(() => {});
+      } else {
+        document.exitFullscreen?.().catch(() => {});
+      }
+    });
   }
 
   private launchQuickMatch(offlineSolo: boolean): void {
@@ -403,6 +427,21 @@ export class MenuUI {
             <input id="set-sens" type="range" min="0.3" max="2.5" step="0.1" value="${s.sensitivity}" />
           </div>
           <div class="field">
+            <label>ADS Aim Sensitivity: <span id="adssens-val">${(s.adsSensitivity || 0.72).toFixed(2)}</span></label>
+            <input id="set-adssens" type="range" min="0.3" max="1.4" step="0.05" value="${s.adsSensitivity || 0.72}" />
+          </div>
+          <div class="field">
+            <label>Tablet / Mobile Control Layout</label>
+            <select id="set-layout">
+              <option value="thumbs" ${s.touchLayout === 'thumbs' ? 'selected' : ''}>2-Thumb Standard (Drag-to-Aim Fire)</option>
+              <option value="claw" ${s.touchLayout === 'claw' ? 'selected' : ''}>4-Finger Claw (Tablet Pro)</option>
+            </select>
+          </div>
+          <div class="field">
+            <label>Touch Button Size: <span id="bscale-val">${Math.round((s.buttonScale || 1) * 100)}%</span></label>
+            <input id="set-bscale" type="range" min="0.8" max="1.3" step="0.05" value="${s.buttonScale || 1.0}" />
+          </div>
+          <div class="field">
             <label>Crosshair Style</label>
             <select id="set-ch">
               <option value="dynamic" ${s.crosshair === 'dynamic' ? 'selected' : ''}>Dynamic Spread</option>
@@ -440,9 +479,13 @@ export class MenuUI {
 
     const fovIn = backdrop.querySelector('#set-fov') as HTMLInputElement;
     const sensIn = backdrop.querySelector('#set-sens') as HTMLInputElement;
+    const adsSensIn = backdrop.querySelector('#set-adssens') as HTMLInputElement;
+    const bscaleIn = backdrop.querySelector('#set-bscale') as HTMLInputElement;
     const volIn = backdrop.querySelector('#set-vol') as HTMLInputElement;
     fovIn.addEventListener('input', () => ((backdrop.querySelector('#fov-val') as HTMLElement).textContent = `${fovIn.value}°`));
     sensIn.addEventListener('input', () => ((backdrop.querySelector('#sens-val') as HTMLElement).textContent = Number(sensIn.value).toFixed(1)));
+    adsSensIn.addEventListener('input', () => ((backdrop.querySelector('#adssens-val') as HTMLElement).textContent = Number(adsSensIn.value).toFixed(2)));
+    bscaleIn.addEventListener('input', () => ((backdrop.querySelector('#bscale-val') as HTMLElement).textContent = `${Math.round(Number(bscaleIn.value) * 100)}%`));
     volIn.addEventListener('input', () => ((backdrop.querySelector('#vol-val') as HTMLElement).textContent = `${Math.round(Number(volIn.value) * 100)}%`));
 
     backdrop.querySelector('#set-close')!.addEventListener('click', () => backdrop.remove());
@@ -457,10 +500,13 @@ export class MenuUI {
         quality: (backdrop.querySelector('#set-quality') as HTMLSelectElement).value as QualityPreset,
         fov: Number(fovIn.value),
         sensitivity: Number(sensIn.value),
+        adsSensitivity: Number(adsSensIn.value),
         crosshair: (backdrop.querySelector('#set-ch') as HTMLSelectElement).value as CrosshairStyle,
         masterVolume: Number(volIn.value),
         autoFire: (backdrop.querySelector('#set-autofire') as HTMLSelectElement).value === 'on',
-        aimAssist: (backdrop.querySelector('#set-aimassist') as HTMLSelectElement).value === 'on'
+        aimAssist: (backdrop.querySelector('#set-aimassist') as HTMLSelectElement).value === 'on',
+        touchLayout: (backdrop.querySelector('#set-layout') as HTMLSelectElement).value as TouchLayoutPreset,
+        buttonScale: Number(bscaleIn.value)
       });
       backdrop.remove();
       if (!this.engine.inMatch) this.renderMainMenu();
@@ -537,6 +583,7 @@ export class MenuUI {
         <div style="display:flex;flex-direction:column;gap:10px;">
           <button class="btn primary" id="p-resume">RESUME MATCH</button>
           <button class="btn" id="p-loadout">CHANGE LOADOUT / CAMO</button>
+          ${this.engine.input.isTouchDevice ? `<button class="btn" id="p-layout">TOUCH HUD: ${this.engine.settings.touchLayout === 'claw' ? '4-FINGER CLAW' : '2-THUMB'}</button>` : ''}
           <button class="btn" id="p-settings">SETTINGS</button>
           <button class="btn danger" id="p-leave">EXIT TO MAIN MENU</button>
         </div>
@@ -548,6 +595,11 @@ export class MenuUI {
     backdrop.querySelector('#p-resume')!.addEventListener('click', () => this.engine.setPaused(false));
     backdrop.querySelector('#p-loadout')!.addEventListener('click', () => {
       this.armory.open(this.root, this.engine.loadout, (l) => this.engine.setLoadout(l), () => {});
+    });
+    backdrop.querySelector('#p-layout')?.addEventListener('click', () => {
+      const nextLayout: TouchLayoutPreset = this.engine.settings.touchLayout === 'claw' ? 'thumbs' : 'claw';
+      this.engine.applySettings({ ...this.engine.settings, touchLayout: nextLayout });
+      this.showPauseOverlay(true);
     });
     backdrop.querySelector('#p-settings')!.addEventListener('click', () => this.openSettingsModal());
     backdrop.querySelector('#p-leave')!.addEventListener('click', () => {

@@ -4,6 +4,7 @@ export type TeamId = 'alpha' | 'bravo' | 'ffa';
 export type QualityPreset = 'low' | 'medium' | 'high';
 export type BotDifficulty = 'easy' | 'medium' | 'hard';
 export type CrosshairStyle = 'dynamic' | 'dot' | 'cross' | 'tactical';
+export type TouchLayoutPreset = 'thumbs' | 'claw';
 
 export type WeaponSlot = 'primary' | 'secondary' | 'melee';
 export type WeaponId =
@@ -80,11 +81,14 @@ export interface GameSettings {
   quality: QualityPreset;
   fov: number;
   sensitivity: number;
+  adsSensitivity: number;
   crosshair: CrosshairStyle;
   masterVolume: number;
   showFps: boolean;
   autoFire: boolean;
   aimAssist: boolean;
+  touchLayout: TouchLayoutPreset;
+  buttonScale: number;
 }
 
 export interface MatchConfig {

@@ -10,6 +10,7 @@ export class HUD {
   private dmgTimer: number | null = null;
   private medalTimer: number | null = null;
   private crosshairStyle: CrosshairStyle = 'dynamic';
+  public onLoadoutClick: (() => void) | null = null;
 
   constructor(container: HTMLElement) {
     this.root = container;
@@ -29,6 +30,11 @@ export class HUD {
       </div>
 
       <div class="dom-zones" id="hud-zones"></div>
+      <div class="dom-cap-bar" id="hud-cap-bar" style="display:none;">
+        <div class="dom-cap-label" id="hud-cap-label">CAPTURING ZONE A</div>
+        <div class="dom-cap-track"><div class="dom-cap-fill" id="hud-cap-fill"></div></div>
+      </div>
+
       <div class="hud-killfeed" id="hud-killfeed"></div>
 
       <div class="medal-banner" id="hud-medal">
@@ -51,10 +57,14 @@ export class HUD {
         <div style="font-size:11px;color:var(--text-dim);margin-top:4px;">SHIFT+C TO SLIDE · G FRAG · R RELOAD · TAB SCOREBOARD</div>
       </div>
 
-      <div class="respawn-banner" id="hud-respawn" style="display:none"></div>
+      <div class="respawn-banner" id="hud-respawn" style="display:none;">
+        <div style="font-size:15px;font-weight:900;color:var(--red);">ELIMINATED</div>
+        <div id="hud-respawn-sub" style="font-size:12px;margin-top:4px;"></div>
+        <button type="button" class="btn primary" id="hud-respawn-loadout" style="margin-top:10px;pointer-events:auto;">CHANGE LOADOUT</button>
+      </div>
 
       <div class="hud-bottom-left">
-        <div style="font-size:10px;font-family:var(--font-mono);color:var(--text-dim);letter-spacing:0.12em;">OPERATOR VITALS</div>
+        <div class="hud-label-sm">HP</div>
         <div class="hp-num" id="hud-hp">100</div>
         <div class="hp-bar"><div class="hp-fill" id="hud-hp-fill" style="width:100%"></div></div>
       </div>
@@ -70,6 +80,10 @@ export class HUD {
 
     this.radarCanvas = this.root.querySelector('#hud-radar-canvas') as HTMLCanvasElement;
     this.radarCtx = this.radarCanvas.getContext('2d')!;
+
+    this.root.querySelector('#hud-respawn-loadout')!.addEventListener('click', () => {
+      this.onLoadoutClick?.();
+    });
   }
 
   public setVisible(visible: boolean): void {
@@ -120,7 +134,8 @@ export class HUD {
     snap: HudSnapshot,
     showScoreboard: boolean,
     showFps: boolean,
-    needsPointerLock = false
+    needsPointerLock = false,
+    isTouch = false
   ): void {
     const mode = MODES[snap.modeId];
 
@@ -144,9 +159,10 @@ export class HUD {
     timerEl.textContent = `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
 
     const metaEl = this.root.querySelector('#hud-meta') as HTMLElement;
-    metaEl.textContent = `${MAPS[snap.mapId].name.toUpperCase()} · ${mode.shortName} · ${snap.networkStatus}${showFps ? ` · ${snap.fps} FPS` : ''}`;
+    metaEl.textContent = `${MAPS[snap.mapId].name.toUpperCase()} · ${mode.shortName}${showFps ? ` · ${snap.fps} FPS` : ''}`;
 
     const zonesEl = this.root.querySelector('#hud-zones') as HTMLElement;
+    const capBar = this.root.querySelector('#hud-cap-bar') as HTMLElement;
     if (snap.zones.length > 0) {
       zonesEl.innerHTML = snap.zones
         .map((z) => {
@@ -154,8 +170,37 @@ export class HUD {
           return `<div class="dom-badge ${cls}">${z.id}</div>`;
         })
         .join('');
+
+      const lp = snap.localPlayer;
+      const activeZone = snap.alive
+        ? snap.zones.find(
+            (z) =>
+              Math.hypot(lp.x - z.x, lp.z - z.z) <= z.radius &&
+              Math.abs(lp.y - z.y) < 3.5 &&
+              (z.contested || z.owner !== lp.team)
+          )
+        : undefined;
+
+      if (activeZone) {
+        capBar.style.display = 'block';
+        const capLabel = this.root.querySelector('#hud-cap-label') as HTMLElement;
+        const capFill = this.root.querySelector('#hud-cap-fill') as HTMLElement;
+        const pct = Math.min(100, Math.abs(activeZone.progress));
+        capLabel.textContent = activeZone.contested
+          ? `ZONE ${activeZone.id} CONTESTED`
+          : `CAPTURING ZONE ${activeZone.id} (${Math.round(pct)}%)`;
+        capFill.style.width = `${pct}%`;
+        capFill.style.background = activeZone.contested
+          ? 'var(--amber)'
+          : activeZone.progress >= 0
+            ? 'var(--cyan)'
+            : 'var(--red)';
+      } else {
+        capBar.style.display = 'none';
+      }
     } else {
       zonesEl.innerHTML = '';
+      capBar.style.display = 'none';
     }
 
     const hpEl = this.root.querySelector('#hud-hp') as HTMLElement;
@@ -166,13 +211,14 @@ export class HUD {
     hpFill.classList.toggle('low', hpPct <= 30);
 
     (this.root.querySelector('#hud-weapon') as HTMLElement).textContent =
-      snap.reloading ? `RELOADING ${Math.round(snap.reloadProgress * 100)}%` : snap.weapon.name.toUpperCase();
+      snap.reloading ? `RELOAD ${Math.round(snap.reloadProgress * 100)}%` : snap.weapon.name.toUpperCase();
     (this.root.querySelector('#hud-mag') as HTMLElement).textContent =
       snap.weapon.slot === 'melee' ? '∞' : `${snap.ammo}`;
     (this.root.querySelector('#hud-res') as HTMLElement).textContent =
       snap.weapon.slot === 'melee' ? 'MELEE' : `${snap.reserve}`;
-    (this.root.querySelector('#hud-frag') as HTMLElement).textContent =
-      `[G] FRAG x${snap.grenades}  |  [SHIFT+C] SLIDE  |  [B] LOADOUT`;
+    (this.root.querySelector('#hud-frag') as HTMLElement).textContent = isTouch
+      ? `FRAG x${snap.grenades}`
+      : `[G] FRAG x${snap.grenades}  |  [SHIFT+C] SLIDE  |  [B] LOADOUT`;
 
     const scopeEl = this.root.querySelector('#hud-scope') as HTMLElement;
     const chEl = this.root.querySelector('#hud-crosshair') as HTMLElement;
@@ -199,15 +245,21 @@ export class HUD {
     dot.style.display = this.crosshairStyle === 'cross' ? 'none' : 'block';
 
     const respEl = this.root.querySelector('#hud-respawn') as HTMLElement;
+    const respSub = this.root.querySelector('#hud-respawn-sub') as HTMLElement;
+    const respBtn = this.root.querySelector('#hud-respawn-loadout') as HTMLElement;
     if (!snap.alive) {
       respEl.style.display = 'block';
-      respEl.innerHTML = `<div style="font-size:15px;font-weight:900;color:var(--red);">ELIMINATED</div><div style="font-size:12px;margin-top:4px;">RESPAWNING IN ${snap.respawnTimer.toFixed(1)}s · PRESS [B] FOR LOADOUT</div>`;
+      respSub.textContent = isTouch
+        ? `RESPAWNING IN ${snap.respawnTimer.toFixed(1)}s`
+        : `RESPAWNING IN ${snap.respawnTimer.toFixed(1)}s · PRESS [B] FOR LOADOUT`;
+      respBtn.style.display = isTouch && snap.modeId !== 'gungame' ? 'inline-block' : 'none';
     } else {
       respEl.style.display = 'none';
     }
 
     const kfEl = this.root.querySelector('#hud-killfeed') as HTMLElement;
     kfEl.innerHTML = snap.killFeed
+      .slice(0, isTouch ? 3 : 5)
       .map((k) => {
         const kCls = k.killerTeam === 'alpha' ? 'kf-alpha' : k.killerTeam === 'bravo' ? 'kf-bravo' : 'kf-ffa';
         const vCls = k.victimTeam === 'alpha' ? 'kf-alpha' : k.victimTeam === 'bravo' ? 'kf-bravo' : 'kf-ffa';
@@ -222,9 +274,9 @@ export class HUD {
       sbEl.style.display = 'block';
       const sorted = [...snap.players].sort((a, b) => b.score - a.score || b.kills - a.kills);
       sbEl.innerHTML = `
-        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
-          <strong style="letter-spacing:0.1em;">${MAPS[snap.mapId].name.toUpperCase()} — ${mode.name.toUpperCase()}</strong>
-          <span style="font-size:12px;font-family:var(--font-mono);color:var(--cyan);">ROOM: ${snap.roomCode}</span>
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;gap:8px;flex-wrap:wrap;">
+          <strong style="letter-spacing:0.08em;font-size:13px;">${MAPS[snap.mapId].name.toUpperCase()} — ${mode.name.toUpperCase()}</strong>
+          <span style="font-size:11px;font-family:var(--font-mono);color:var(--cyan);">ROOM: ${snap.roomCode}</span>
         </div>
         <table class="sb-table">
           <thead><tr><th>OPERATOR</th><th>TEAM</th><th>K</th><th>D</th><th>K/D</th><th>SCORE</th></tr></thead>

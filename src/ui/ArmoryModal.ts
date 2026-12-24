@@ -14,6 +14,9 @@ export class ArmoryModal {
   private dragging = false;
   private lastX = 0;
   private lastY = 0;
+  private boundPointerUp = () => {
+    this.dragging = false;
+  };
 
   public open(
     container: HTMLElement,
@@ -37,7 +40,7 @@ export class ArmoryModal {
         <div class="modal-card">
           <div class="modal-header">
             <div class="modal-title">ARMORY & LOADOUT</div>
-            <div style="display:flex;gap:8px;">
+            <div style="display:flex;gap:8px;flex-wrap:wrap;">
               <button class="btn ${activeTab === 'primary' ? 'primary' : ''}" id="tab-primary">PRIMARY</button>
               <button class="btn ${activeTab === 'secondary' ? 'primary' : ''}" id="tab-secondary">SECONDARY</button>
               <button class="btn" id="armory-close">CLOSE</button>
@@ -62,9 +65,11 @@ export class ArmoryModal {
             </div>
 
             <div>
-              <div class="armory-preview-box" id="armory-3d-host"></div>
+              <div class="armory-preview-box" id="armory-3d-host">
+                <div class="preview-hint">DRAG TO ROTATE 3D</div>
+              </div>
 
-              <div style="display:flex;justify-content:space-between;align-items:center;margin-top:12px;">
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-top:12px;">
                 <div>
                   <div style="font-size:18px;font-weight:900;letter-spacing:0.06em;">${wDef.name}</div>
                   <div style="font-size:12px;color:var(--text-dim);font-family:var(--font-mono);">${wDef.category} · MAG ${wDef.magSize} · ${wDef.rpm} RPM</div>
@@ -156,7 +161,7 @@ export class ArmoryModal {
 
   private mountPreview(host: HTMLElement, weaponId: WeaponId, camoId: CamoId): void {
     const w = host.clientWidth || 520;
-    const h = host.clientHeight || 260;
+    const h = host.clientHeight || 240;
 
     this.scene = new THREE.Scene();
     this.camera = new THREE.PerspectiveCamera(38, w / h, 0.05, 30);
@@ -188,7 +193,8 @@ export class ArmoryModal {
       this.lastX = e.clientX;
       this.lastY = e.clientY;
     });
-    window.addEventListener('pointerup', () => (this.dragging = false));
+    window.addEventListener('pointerup', this.boundPointerUp);
+    window.addEventListener('pointercancel', this.boundPointerUp);
     host.addEventListener('pointermove', (e) => {
       if (!this.dragging) return;
       this.dragRotY += (e.clientX - this.lastX) * 0.012;
@@ -208,6 +214,8 @@ export class ArmoryModal {
 
   private disposePreview(): void {
     cancelAnimationFrame(this.rafId);
+    window.removeEventListener('pointerup', this.boundPointerUp);
+    window.removeEventListener('pointercancel', this.boundPointerUp);
     this.renderer?.dispose();
     this.renderer = null;
     this.scene = null;

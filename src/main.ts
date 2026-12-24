@@ -16,7 +16,7 @@ const engine = new GameEngine(canvas, touchLayer, {
     hud.setVisible(true);
     hud.setCrosshairStyle(engine.settings.crosshair);
     const needsLock = !engine.input.pointerLocked && !engine.paused && !engine.input.isTouchDevice;
-    hud.update(snap, engine.input.isScoreboardHeld(), engine.settings.showFps, needsLock);
+    hud.update(snap, engine.input.isScoreboardHeld(), engine.settings.showFps, needsLock, engine.input.isTouchDevice);
   },
   onHitmarker: (headshot, kill) => hud.triggerHitmarker(headshot, kill),
   onDamageTaken: (angleRad) => hud.triggerDamage(angleRad),
@@ -33,6 +33,10 @@ const engine = new GameEngine(canvas, touchLayer, {
     menu.openQuickLoadout();
   }
 });
+
+hud.onLoadoutClick = () => {
+  menu.openQuickLoadout();
+};
 
 menu = new MenuUI(uiLayer, engine);
 
