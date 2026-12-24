@@ -20,7 +20,7 @@ import { CombatVFX } from '../graphics/CombatVFX';
 import { BuiltMap, buildMapScene, MAPS, PickupItem } from '../maps/MapRegistry';
 import { ModeManager, MODES } from '../modes/ModeManager';
 import { GUN_GAME_LADDER, loadSavedLoadout, PRIMARY_WEAPONS, saveLoadout, WEAPONS } from '../weapons/WeaponRegistry';
-import { ActiveGrenade, CharacterBody, moveCharacter, stepGrenade } from './Physics';
+import { ActiveGrenade, CharacterBody, hasLineOfSight, moveCharacter, stepGrenade } from './Physics';
 import { InputManager } from './InputManager';
 import { BOT_NAMES, BotController } from '../ai/BotController';
 import { SoundEngine } from '../audio/SoundEngine';
@@ -156,6 +156,8 @@ export class GameEngine {
   private fpsFrames = 0;
   private fpsAccum = 0;
   private currentFps = 60;
+  private lowFpsStreak = 0;
+  private adaptiveScale = 1.0;
   private hudEmitAccum = 0;
   private raycaster = new THREE.Raycaster();
 
@@ -168,10 +170,10 @@ export class GameEngine {
       powerPreference: 'high-performance'
     });
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.1;
+    this.renderer.toneMappingExposure = 1.18;
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.shadowMap.enabled = true;
-    this.renderer.shadowMap.type = THREE.PCFShadowMap;
+    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 
     this.scene = new THREE.Scene();
     this.camera = new THREE.PerspectiveCamera(82, window.innerWidth / window.innerHeight, 0.08, 420);
@@ -347,7 +349,7 @@ export class GameEngine {
     this.vfx.clearAll();
 
     this.envRig = this.envBuilder.build(this.scene, mapId, this.settings.quality);
-    this.builtMap = buildMapScene(mapId, this.textures);
+    this.builtMap = buildMapScene(mapId, this.textures, this.settings.quality);
     this.scene.add(this.builtMap.group);
     this.post.setQuality(this.settings.quality, mapId === 'neon_district');
   }
@@ -587,6 +589,21 @@ export class GameEngine {
       this.currentFps = Math.round(this.fpsFrames / this.fpsAccum);
       this.fpsFrames = 0;
       this.fpsAccum = 0;
+      // Adaptive FPS governor prevents frame drops on lower-end tablets/phones
+      if (this.inMatch && this.currentFps < 44) {
+        this.lowFpsStreak++;
+        if (this.lowFpsStreak >= 3 && this.adaptiveScale > 0.72) {
+          this.adaptiveScale = Math.max(0.72, this.adaptiveScale - 0.12);
+          this.post.setAdaptiveScale(this.adaptiveScale);
+          this.lowFpsStreak = 0;
+        }
+      } else if (this.currentFps >= 57 && this.adaptiveScale < 1.0) {
+        this.lowFpsStreak = 0;
+        this.adaptiveScale = Math.min(1.0, this.adaptiveScale + 0.05);
+        this.post.setAdaptiveScale(this.adaptiveScale);
+      } else {
+        this.lowFpsStreak = 0;
+      }
     }
 
     this.envRig?.update(dt);
@@ -928,7 +945,7 @@ export class GameEngine {
 
     // ADS interpolation & Sprint/Slide dynamic FOV boost
     const wantAds = inp.ads && !sprinting && !this.reloading && wDef.slot !== 'melee';
-    this.adsBlend += ((wantAds ? 1 : 0) - this.adsBlend) * Math.min(1, dt * 15);
+    this.adsBlend += ((wantAds ? 1 : 0) - this.adsBlend) * Math.min(1, dt * 21);
     const sprintFovBonus = isSliding ? 8 : sprinting ? 5 : 0;
     const targetFov =
       this.settings.fov + sprintFovBonus + (wDef.adsFov - this.settings.fov) * this.adsBlend;
@@ -981,16 +998,11 @@ export class GameEngine {
           const strength = userLookMag > 2 ? 1.8 : 2.6;
           local.yaw += yawDiff * Math.min(0.14, dt * strength);
         }
-        if (this.settings.autoFire && bestAngle < 0.045) {
-          // Verify clear line of sight before auto-firing
-          const targetRig = this.remoteRigs.get(bestTarget.id);
-          if (targetRig) {
-            this.raycaster.set(this.camera.position, aimDir);
-            this.raycaster.far = wDef.range;
-            const hits = this.raycaster.intersectObjects([targetRig.bodyGroup, ...this.builtMap!.worldMeshes], true);
-            if (hits.length > 0 && hits[0].object.userData?.playerId === bestTarget.id) {
-              autoFireActive = true;
-            }
+        if (this.settings.autoFire && bestAngle < 0.052) {
+          // Analytical AABB line-of-sight check (microseconds, zero per-frame lag!)
+          const targetChest = new THREE.Vector3(bestTarget.x, bestTarget.y + 1.25, bestTarget.z);
+          if (hasLineOfSight(this.camera.position, targetChest, this.builtMap!.colliders)) {
+            autoFireActive = true;
           }
         }
       }
@@ -1156,6 +1168,7 @@ export class GameEngine {
             const killed = this.applyDamage(local, victim, dmg, isHead, wDef.id);
             if (killed) anyKill = true;
             this.vfx.spawnImpactSparks(hit.point, normal, true);
+            this.vfx.spawnDamageNumber(hit.point, dmg, isHead);
             this.remoteRigs.get(pId)?.triggerHitFlash();
             if (!victim.isBot) {
               this.network.sendCombatEvent({
@@ -1285,6 +1298,9 @@ export class GameEngine {
         if (this.killFeed.length > 6) this.killFeed.pop();
 
         if (attacker.isLocal) {
+          if (attacker.alive) {
+            attacker.hp = Math.min(attacker.maxHp, attacker.hp + 25);
+          }
           this.evaluateMedals(attacker, headshot);
         }
       }

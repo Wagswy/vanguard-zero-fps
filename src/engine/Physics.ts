@@ -88,9 +88,14 @@ export function moveCharacter(
     body.vz += (wishZ - body.vz) * Math.min(1, accel * dt);
   }
 
-  // Execute buffered jump with coyote time
+  // Execute buffered jump with coyote time + Deadshot.io-style Slide-Jump momentum launch!
   if (body.jumpBufferTimer > 0 && body.coyoteTimer > 0) {
-    body.vy = 9.5;
+    const wasSliding = body.slideTimer > 0.05;
+    body.vy = wasSliding ? 10.2 : 9.6;
+    if (wasSliding) {
+      body.vx *= 1.18;
+      body.vz *= 1.18;
+    }
     body.onGround = false;
     body.coyoteTimer = 0;
     body.jumpBufferTimer = 0;
