@@ -17,7 +17,7 @@ import { PostProcessingPipeline } from '../graphics/PostProcessing';
 import { buildWeaponModel, WeaponModelRig } from '../graphics/WeaponModels';
 import { CharacterRig } from '../graphics/CharacterRig';
 import { CombatVFX } from '../graphics/CombatVFX';
-import { BuiltMap, buildMapScene, MAPS } from '../maps/MapRegistry';
+import { BuiltMap, buildMapScene, MAPS, PickupItem } from '../maps/MapRegistry';
 import { ModeManager, MODES } from '../modes/ModeManager';
 import { GUN_GAME_LADDER, loadSavedLoadout, PRIMARY_WEAPONS, saveLoadout, WEAPONS } from '../weapons/WeaponRegistry';
 import { ActiveGrenade, CharacterBody, moveCharacter, stepGrenade } from './Physics';
@@ -96,25 +96,23 @@ export class GameEngine {
   private bots = new BotController();
 
   private envRig: EnvironmentRig | null = null;
-  private builtMap: BuiltMap | null = null;
+  private builtMap: (BuiltMap & { pickups: PickupItem[] }) | null = null;
   private modeManager: ModeManager | null = null;
   private callbacks: EngineCallbacks;
 
-  // Viewmodel hierarchy attached to camera
   private viewmodelAnchor = new THREE.Group();
   private viewmodelRig: WeaponModelRig | null = null;
   private viewmodelWeaponId: WeaponId | null = null;
   private viewmodelCamoId: Loadout['camo'] | null = null;
+  private muzzleFlash3DTimer = 0;
 
-  // Players & remote rigs
   public readonly localPlayerId = `p_${Math.random().toString(36).slice(2, 10)}`;
   private players = new Map<string, PlayerState>();
   private remoteRigs = new Map<string, CharacterRig>();
   private remoteTargets = new Map<string, { x: number; y: number; z: number; yaw: number; pitch: number }>();
 
-  // Local FPS state
   private localBody: CharacterBody = { x: 0, y: 0.2, z: 0, vx: 0, vy: 0, vz: 0, onGround: true };
-  private slotIndex = 0; // 0 primary, 1 secondary, 2 melee
+  private slotIndex = 0;
   private ammoMap = new Map<WeaponId, { mag: number; reserve: number }>();
   private reloading = false;
   private reloadTimer = 0;
@@ -129,6 +127,9 @@ export class GameEngine {
   private footstepAccum = 0;
   private grenadesLeft = 2;
   private screenShake = 0;
+  private cameraRoll = 0;
+  private landingDip = 0;
+  private timeSinceDamaged = 10;
   private firstBloodAwarded = false;
   private multiKillCount = 0;
   private multiKillTimer = 0;
@@ -138,7 +139,6 @@ export class GameEngine {
   private killFeed: KillFeedEntry[] = [];
   private killFeedSeq = 1;
 
-  // Timing & Menu Orbit
   private lastTime = performance.now();
   private menuOrbitAngle = 0;
   private fpsFrames = 0;
@@ -156,7 +156,7 @@ export class GameEngine {
       powerPreference: 'high-performance'
     });
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.08;
+    this.renderer.toneMappingExposure = 1.1;
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFShadowMap;
@@ -172,6 +172,14 @@ export class GameEngine {
     this.input = new InputManager(canvas, touchLayer, () => {
       if (this.inMatch && !this.modeManager?.finished) {
         this.setPaused(!this.paused);
+      }
+    });
+
+    // Clicking canvas during unpaused match immediately re-engages pointer lock
+    canvas.addEventListener('click', () => {
+      if (this.inMatch && !this.paused && !this.input.pointerLocked && !this.input.isTouchDevice) {
+        this.sound.unlock();
+        this.input.requestPointerLock();
       }
     });
 
@@ -233,7 +241,7 @@ export class GameEngine {
         shotsHit: 0
       };
       this.players.set(id, p);
-      const rig = new CharacterRig(id, team, p.weaponId, p.camoId);
+      const rig = new CharacterRig(id, name, team, p.weaponId, p.camoId);
       this.scene.add(rig.root);
       this.remoteRigs.set(id, rig);
     };
@@ -294,7 +302,6 @@ export class GameEngine {
     this.post.setQuality(this.settings.quality, this.currentMapId === 'neon_district');
     this.vfx.setQuality(this.settings.quality);
 
-    // Rebuild environment shadow map resolution if map loaded
     if (this.envRig) {
       this.envRig.dispose();
       this.envRig = this.envBuilder.build(this.scene, this.currentMapId, this.settings.quality);
@@ -349,7 +356,6 @@ export class GameEngine {
     this.multiKillTimer = 0;
     this.killFeed = [];
 
-    // Create local player
     const localTeam = MODES[config.modeId].teamBased ? 'alpha' : 'ffa';
     const startWeapon: WeaponId =
       config.modeId === 'gungame' ? GUN_GAME_LADDER[0] : this.loadout.primary;
@@ -390,12 +396,10 @@ export class GameEngine {
     this.spawnPlayer(local);
     this.resetLocalInventory();
 
-    // Online room creation if Firebase is configured & not offline solo
     if (!config.isOfflineSolo && this.network.isConfigured() && config.hostId === this.localPlayerId) {
       await this.network.createRoom(config, local).catch(() => {});
     }
 
-    // Auto-fill AI bots
     if (config.botAutoFill) {
       const targetBots = Math.max(2, Math.min(config.maxPlayers - 1, 7));
       for (let i = 0; i < targetBots; i++) {
@@ -405,9 +409,10 @@ export class GameEngine {
           config.modeId === 'gungame'
             ? GUN_GAME_LADDER[0]
             : PRIMARY_WEAPONS[i % PRIMARY_WEAPONS.length];
+        const botName = BOT_NAMES[i % BOT_NAMES.length];
         const bot: PlayerState = {
           id: botId,
-          name: BOT_NAMES[i % BOT_NAMES.length],
+          name: botName,
           team,
           isBot: true,
           isLocal: false,
@@ -439,7 +444,7 @@ export class GameEngine {
         };
         this.players.set(botId, bot);
         this.spawnPlayer(bot);
-        const rig = new CharacterRig(botId, team, botWeapon, bot.camoId);
+        const rig = new CharacterRig(botId, botName, team, botWeapon, bot.camoId);
         this.scene.add(rig.root);
         this.remoteRigs.set(botId, rig);
       }
@@ -522,7 +527,7 @@ export class GameEngine {
     if (this.viewmodelRig) {
       this.viewmodelAnchor.remove(this.viewmodelRig.root);
     }
-    this.viewmodelRig = buildWeaponModel(wId, camoId);
+    this.viewmodelRig = buildWeaponModel(wId, camoId, true);
     this.viewmodelAnchor.add(this.viewmodelRig.root);
     this.viewmodelWeaponId = wId;
     this.viewmodelCamoId = camoId;
@@ -548,6 +553,7 @@ export class GameEngine {
 
     if (p.isLocal) {
       this.localBody = { x: p.x, y: p.y, z: p.z, vx: 0, vy: 0, vz: 0, onGround: true };
+      this.timeSinceDamaged = 10;
       this.resetLocalInventory();
     } else if (p.isBot) {
       this.bots.syncSpawn(p);
@@ -566,6 +572,8 @@ export class GameEngine {
       this.fpsFrames = 0;
       this.fpsAccum = 0;
     }
+
+    this.envRig?.update(dt);
 
     if (!this.inMatch) {
       this.updateMenuCamera(dt);
@@ -593,7 +601,6 @@ export class GameEngine {
     const local = this.players.get(this.localPlayerId)!;
     const allPlayers = Array.from(this.players.values());
 
-    // Respawn timers for dead players
     for (const p of allPlayers) {
       if (!p.alive) {
         p.respawnTimer -= dt;
@@ -608,7 +615,17 @@ export class GameEngine {
       if (this.multiKillTimer <= 0) this.multiKillCount = 0;
     }
 
-    // Local input & movement
+    // Out-of-combat health regeneration for local player
+    if (local.alive) {
+      this.timeSinceDamaged += dt;
+      if (this.timeSinceDamaged > 5.0 && local.hp < local.maxHp) {
+        local.hp = Math.min(local.maxHp, local.hp + dt * 16);
+      }
+    }
+
+    // Update Medkit & Ammo pickups
+    this.updatePickups(dt, local);
+
     const inp = this.input.poll();
     if (inp.loadoutToggle && !this.paused) {
       this.callbacks.onQuickLoadoutToggle();
@@ -617,13 +634,20 @@ export class GameEngine {
     if (!this.paused && local.alive) {
       this.stepLocalPlayer(local, inp, dt);
     } else if (!local.alive) {
-      // Death camera gentle tilt
-      this.camera.position.set(local.x, local.y + 1.1, local.z);
-      this.camera.rotation.set(-0.25, local.yaw, 0.2);
+      this.camera.position.set(local.x, local.y + 1.05, local.z);
+      this.camera.rotation.set(-0.25, local.yaw, 0.22);
       this.viewmodelAnchor.visible = false;
     }
 
-    // Update AI bots
+    // Update 3D Muzzle Flash mesh timer
+    if (this.muzzleFlash3DTimer > 0) {
+      this.muzzleFlash3DTimer -= dt;
+      if (this.viewmodelRig) {
+        this.viewmodelRig.muzzleFlashMesh.visible = this.muzzleFlash3DTimer > 0;
+        this.viewmodelRig.muzzleFlashMesh.rotation.z += dt * 42;
+      }
+    }
+
     const botActions = this.bots.update(
       dt,
       allPlayers,
@@ -636,7 +660,6 @@ export class GameEngine {
       this.executeBotShot(act.bot, act.target, act.hitChance, act.headshotChance);
     }
 
-    // Interpolate remote human players & update all character rigs
     for (const p of allPlayers) {
       if (p.isLocal) continue;
       const target = this.remoteTargets.get(p.id);
@@ -651,11 +674,10 @@ export class GameEngine {
       if (rig) {
         rig.setWeapon(p.weaponId, p.camoId);
         const horizSpeed = Math.hypot(p.vx, p.vz);
-        rig.update(dt, p.x, p.y, p.z, p.yaw, p.pitch, horizSpeed, p.crouching, p.alive);
+        rig.update(dt, p.x, p.y, p.z, p.yaw, p.pitch, horizSpeed, p.crouching, p.alive, p.hp, p.maxHp);
       }
     }
 
-    // Update grenades
     for (let i = this.activeGrenades.length - 1; i >= 0; i--) {
       const g = this.activeGrenades[i];
       const detonated = stepGrenade(g, dt, this.builtMap!.colliders, (pos) => {
@@ -668,7 +690,6 @@ export class GameEngine {
       }
     }
 
-    // Update mode rules & check finish
     this.modeManager!.update(dt, allPlayers);
     if (this.modeManager!.finished) {
       this.input.exitPointerLock();
@@ -683,10 +704,8 @@ export class GameEngine {
       return;
     }
 
-    // Network transform sync
     this.network.sendTransform(local);
 
-    // Emit HUD snapshot at ~30 Hz
     this.hudEmitAccum += dt;
     if (this.hudEmitAccum >= 0.033) {
       this.hudEmitAccum = 0;
@@ -732,15 +751,58 @@ export class GameEngine {
     }
   }
 
+  private updatePickups(dt: number, local: PlayerState): void {
+    if (!this.builtMap) return;
+    const t = performance.now() * 0.0025;
+    for (const pk of this.builtMap.pickups) {
+      if (!pk.available) {
+        pk.respawnTimer -= dt;
+        if (pk.respawnTimer <= 0) {
+          pk.available = true;
+          pk.mesh.visible = true;
+        }
+        continue;
+      }
+
+      pk.mesh.rotation.y += dt * 1.8;
+      pk.mesh.position.y = pk.y + 0.55 + Math.sin(t + pk.x) * 0.1;
+
+      if (local.alive) {
+        const dist = Math.hypot(local.x - pk.x, local.z - pk.z);
+        if (dist < 1.65 && Math.abs(local.y - pk.y) < 1.8) {
+          if (pk.kind === 'medkit' && local.hp < local.maxHp) {
+            local.hp = Math.min(local.maxHp, local.hp + 45);
+            pk.available = false;
+            pk.mesh.visible = false;
+            pk.respawnTimer = 16;
+            this.sound.playUiClick();
+            this.callbacks.onMedal({ title: '+45 HP MEDKIT', subtitle: 'VITALS RESTORED', color: '#22c55e' });
+          } else if (pk.kind === 'ammo') {
+            const wDef = WEAPONS[local.weaponId];
+            const ammo = this.ammoMap.get(local.weaponId);
+            if (ammo) ammo.reserve = Math.min(wDef.reserveAmmo, ammo.reserve + wDef.magSize * 2);
+            this.grenadesLeft = Math.min(3, this.grenadesLeft + 1);
+            pk.available = false;
+            pk.mesh.visible = false;
+            pk.respawnTimer = 18;
+            this.sound.playReload();
+            this.callbacks.onMedal({ title: 'AMMO & FRAG RESUPPLY', subtitle: '+1 FRAG GRENADE', color: '#f59e0b' });
+          }
+        }
+      }
+    }
+  }
+
   private stepLocalPlayer(local: PlayerState, inp: ReturnType<InputManager['poll']>, dt: number): void {
     const wDef = WEAPONS[local.weaponId];
 
-    // Look rotation (reduced sensitivity when ADS/scoped)
-    const sensScale = 0.0022 * this.settings.sensitivity * (this.adsBlend > 0.6 && wDef.isScoped ? 0.35 : this.adsBlend > 0.6 ? 0.65 : 1.0);
+    const sensScale =
+      0.0022 *
+      this.settings.sensitivity *
+      (this.adsBlend > 0.6 && wDef.isScoped ? 0.35 : this.adsBlend > 0.6 ? 0.65 : 1.0);
     local.yaw -= inp.lookDeltaX * sensScale;
     local.pitch = Math.max(-1.46, Math.min(1.46, local.pitch - inp.lookDeltaY * sensScale));
 
-    // Weapon slot switching (disabled in Gun Game)
     if (inp.weaponSlotRequest !== null && this.modeManager?.config.modeId !== 'gungame') {
       let nextSlot = this.slotIndex;
       if (inp.weaponSlotRequest === 99) nextSlot = (this.slotIndex + 1) % 3;
@@ -761,7 +823,6 @@ export class GameEngine {
       }
     }
 
-    // Movement vector
     const fwdX = -Math.sin(local.yaw);
     const fwdZ = -Math.cos(local.yaw);
     const rightX = Math.cos(local.yaw);
@@ -769,10 +830,16 @@ export class GameEngine {
 
     const sprinting = inp.sprint && inp.moveForward > 0.3 && !inp.ads && !inp.crouch && !this.reloading;
     local.sprinting = sprinting;
-    local.crouching = inp.crouch;
+    local.crouching = inp.crouch || (this.localBody.slideTimer ?? 0) > 0;
 
-    const baseSpeed = 6.6 * wDef.moveSpeedMult;
-    const speed = inp.crouch ? baseSpeed * 0.56 : sprinting ? baseSpeed * 1.44 : inp.ads ? baseSpeed * 0.72 : baseSpeed;
+    const baseSpeed = 6.8 * wDef.moveSpeedMult;
+    const speed = inp.crouch
+      ? baseSpeed * 0.56
+      : sprinting
+        ? baseSpeed * 1.46
+        : inp.ads
+          ? baseSpeed * 0.72
+          : baseSpeed;
 
     let wishX = fwdX * inp.moveForward + rightX * inp.moveRight;
     let wishZ = fwdZ * inp.moveForward + rightZ * inp.moveRight;
@@ -792,8 +859,15 @@ export class GameEngine {
       inp.crouch,
       dt,
       this.builtMap!.colliders,
-      this.builtMap!.definition.bounds
+      this.builtMap!.definition.bounds,
+      sprinting
     );
+
+    if ((this.localBody.lastLandingSpeed ?? 0) > 4.0) {
+      this.landingDip = Math.min(0.22, (this.localBody.lastLandingSpeed! - 3.5) * 0.025);
+      this.sound.playFootstep(true);
+    }
+    this.landingDip *= Math.pow(0.002, dt);
 
     local.x = this.localBody.x;
     local.y = this.localBody.y;
@@ -802,18 +876,21 @@ export class GameEngine {
     local.vy = this.localBody.vy;
     local.vz = this.localBody.vz;
 
-    // Camera position + subtle screen shake
-    const eyeH = inp.crouch ? 1.08 : 1.62;
+    const isSliding = (this.localBody.slideTimer ?? 0) > 0;
+    const targetEyeH = isSliding ? 0.88 : inp.crouch ? 1.08 : 1.62;
     this.screenShake = Math.max(0, this.screenShake - dt * 4.5);
     const shakeX = (Math.random() - 0.5) * this.screenShake * 0.14;
     const shakeY = (Math.random() - 0.5) * this.screenShake * 0.14;
 
-    this.camera.position.set(local.x + shakeX, local.y + eyeH + shakeY, local.z);
-    this.camera.rotation.set(local.pitch + this.recoilOffset * 0.45, local.yaw, 0);
+    // Smooth camera strafe tilt & slide roll
+    const targetRoll = isSliding ? -0.09 : -inp.moveRight * 0.026 * (1 - this.adsBlend * 0.7);
+    this.cameraRoll += (targetRoll - this.cameraRoll) * Math.min(1, dt * 12);
 
-    // Footstep audio
+    this.camera.position.set(local.x + shakeX, local.y + targetEyeH - this.landingDip + shakeY, local.z);
+    this.camera.rotation.set(local.pitch + this.recoilOffset * 0.45, local.yaw, this.cameraRoll);
+
     const horizSpeed = Math.hypot(local.vx, local.vz);
-    if (this.localBody.onGround && horizSpeed > 1.2) {
+    if (this.localBody.onGround && horizSpeed > 1.2 && !isSliding) {
       this.footstepAccum += dt * (sprinting ? 3.2 : 2.1);
       if (this.footstepAccum >= 1) {
         this.footstepAccum = 0;
@@ -821,16 +898,17 @@ export class GameEngine {
       }
     }
 
-    // ADS interpolation & FOV zoom
+    // ADS interpolation & Sprint/Slide dynamic FOV boost
     const wantAds = inp.ads && !sprinting && !this.reloading && wDef.slot !== 'melee';
-    this.adsBlend += ((wantAds ? 1 : 0) - this.adsBlend) * Math.min(1, dt * 14);
-    const targetFov = this.settings.fov + (wDef.adsFov - this.settings.fov) * this.adsBlend;
+    this.adsBlend += ((wantAds ? 1 : 0) - this.adsBlend) * Math.min(1, dt * 15);
+    const sprintFovBonus = isSliding ? 8 : sprinting ? 5 : 0;
+    const targetFov =
+      this.settings.fov + sprintFovBonus + (wDef.adsFov - this.settings.fov) * this.adsBlend;
     if (Math.abs(this.camera.fov - targetFov) > 0.05) {
-      this.camera.fov = targetFov;
+      this.camera.fov += (targetFov - this.camera.fov) * Math.min(1, dt * 12);
       this.camera.updateProjectionMatrix();
     }
 
-    // Reloading
     const ammo = this.ammoMap.get(local.weaponId) || { mag: wDef.magSize, reserve: wDef.reserveAmmo };
     if (inp.reload && !this.reloading && wDef.slot !== 'melee' && ammo.mag < wDef.magSize && ammo.reserve > 0) {
       this.startReload(wDef.reloadTime);
@@ -846,7 +924,6 @@ export class GameEngine {
       }
     }
 
-    // Firing
     this.fireCooldown = Math.max(0, this.fireCooldown - dt);
     const canPull = wDef.automatic ? inp.fire : inp.fire && !this.triggerWasDown;
     this.triggerWasDown = inp.fire;
@@ -865,23 +942,21 @@ export class GameEngine {
       }
     }
 
-    // Frag grenade throw
     if (inp.grenade && this.grenadesLeft > 0) {
       this.grenadesLeft--;
       this.throwGrenade(local);
     }
 
-    // Animate 1st-person viewmodel (sway, bob, sprint tilt, ADS alignment, recoil, reload drop)
-    this.recoilOffset = Math.max(0, this.recoilOffset - dt * 0.42);
+    this.recoilOffset = Math.max(0, this.recoilOffset - dt * 0.45);
     this.swayX += (Math.max(-0.04, Math.min(0.04, -inp.lookDeltaX * 0.0004)) - this.swayX) * Math.min(1, dt * 10);
     this.swayY += (Math.max(-0.03, Math.min(0.03, inp.lookDeltaY * 0.0004)) - this.swayY) * Math.min(1, dt * 10);
 
-    if (horizSpeed > 0.8 && this.localBody.onGround) {
-      this.walkBobPhase += dt * (sprinting ? 12 : 8.5);
+    if (horizSpeed > 0.8 && this.localBody.onGround && !isSliding) {
+      this.walkBobPhase += dt * (sprinting ? 12.5 : 8.5);
     }
-    const bobScale = (1 - this.adsBlend * 0.82) * Math.min(1, horizSpeed / 6);
-    const bobX = Math.cos(this.walkBobPhase) * 0.012 * bobScale;
-    const bobY = Math.abs(Math.sin(this.walkBobPhase)) * 0.014 * bobScale;
+    const bobScale = (1 - this.adsBlend * 0.85) * Math.min(1, horizSpeed / 6);
+    const bobX = Math.cos(this.walkBobPhase) * 0.013 * bobScale;
+    const bobY = Math.abs(Math.sin(this.walkBobPhase)) * 0.015 * bobScale;
 
     const hipX = 0.22;
     const hipY = -0.21;
@@ -891,7 +966,12 @@ export class GameEngine {
     const adsZ = -0.32;
 
     const px = hipX + (adsX - hipX) * this.adsBlend + this.swayX * (1 - this.adsBlend * 0.8) + bobX;
-    const py = hipY + (adsY - hipY) * this.adsBlend + this.swayY * (1 - this.adsBlend * 0.8) - bobY;
+    const py =
+      hipY +
+      (adsY - hipY) * this.adsBlend +
+      this.swayY * (1 - this.adsBlend * 0.8) -
+      bobY -
+      this.landingDip * 0.25;
     const pz = hipZ + (adsZ - hipZ) * this.adsBlend + this.recoilOffset * 0.85;
 
     this.viewmodelAnchor.visible = !(wDef.isScoped && this.adsBlend > 0.72);
@@ -899,7 +979,7 @@ export class GameEngine {
 
     let rotX = this.recoilOffset * 2.2;
     let rotY = 0;
-    let rotZ = 0;
+    let rotZ = isSliding ? -0.24 : 0;
 
     if (sprinting) {
       rotX -= 0.22;
@@ -933,12 +1013,13 @@ export class GameEngine {
 
     this.sound.playGunshot(wDef.soundType, 0);
 
-    // Muzzle world pos for flash & tracer
     const muzzleWorld = new THREE.Vector3();
     if (this.viewmodelRig) {
       this.viewmodelRig.muzzlePoint.getWorldPosition(muzzleWorld);
       if (wDef.slot !== 'melee') {
         this.vfx.spawnMuzzleFlash(muzzleWorld, wDef.muzzleColor);
+        this.viewmodelRig.muzzleFlashMesh.visible = true;
+        this.muzzleFlash3DTimer = 0.045;
         const ejectWorld = new THREE.Vector3();
         this.viewmodelRig.ejectPoint.getWorldPosition(ejectWorld);
         const right = new THREE.Vector3(1, 0, 0).applyQuaternion(this.camera.quaternion);
@@ -950,12 +1031,11 @@ export class GameEngine {
 
     const spread = this.adsBlend > 0.6 ? wDef.adsSpread : wDef.hipSpread;
 
-    // Collect shootable meshes: enemy character rigs + world geometry
     const enemyTargets: THREE.Object3D[] = [];
     for (const [id, rig] of this.remoteRigs.entries()) {
       const p = this.players.get(id);
       if (p && p.alive && this.modeManager!.isEnemy(local, p)) {
-        enemyTargets.push(rig.root);
+        enemyTargets.push(rig.bodyGroup);
       }
     }
     const allTargets = [...enemyTargets, ...this.builtMap!.worldMeshes];
@@ -983,7 +1063,9 @@ export class GameEngine {
         endPoint = hit.point;
         const pId = hit.object.userData?.playerId as string | undefined;
         const hitZone = hit.object.userData?.hitZone as 'head' | 'body' | undefined;
-        const normal = hit.face ? hit.face.normal.clone().transformDirection(hit.object.matrixWorld) : new THREE.Vector3(0, 1, 0);
+        const normal = hit.face
+          ? hit.face.normal.clone().transformDirection(hit.object.matrixWorld)
+          : new THREE.Vector3(0, 1, 0);
 
         if (pId) {
           const victim = this.players.get(pId);
@@ -1061,7 +1143,9 @@ export class GameEngine {
 
     if (Math.random() < hitChance) {
       const isHead = Math.random() < headshotChance;
-      const dmg = Math.round(wDef.damage * (wDef.pellets > 1 ? 2.5 : 1) * (isHead ? wDef.headshotMultiplier : 1) * 0.72);
+      const dmg = Math.round(
+        wDef.damage * (wDef.pellets > 1 ? 2.5 : 1) * (isHead ? wDef.headshotMultiplier : 1) * 0.65
+      );
       this.applyDamage(bot, target, dmg, isHead, bot.weaponId);
       if (!target.isLocal) {
         this.remoteRigs.get(target.id)?.triggerHitFlash();
@@ -1080,6 +1164,7 @@ export class GameEngine {
     victim.hp -= damage;
 
     if (victim.isLocal) {
+      this.timeSinceDamaged = 0;
       this.screenShake = Math.min(1.0, this.screenShake + 0.45);
       const dx = attacker.x - victim.x;
       const dz = attacker.z - victim.z;
@@ -1093,7 +1178,7 @@ export class GameEngine {
       victim.alive = false;
       victim.deaths++;
       victim.streak = 0;
-      victim.respawnTimer = 3.0;
+      victim.respawnTimer = 2.6;
 
       if (attacker.id !== victim.id) {
         attacker.kills++;
@@ -1101,14 +1186,12 @@ export class GameEngine {
         const prevWeapon = attacker.weaponId;
         this.modeManager!.onKill(attacker, victim);
 
-        // If Gun Game advanced local player's weapon, equip it immediately
         if (attacker.isLocal && attacker.weaponId !== prevWeapon) {
           this.initAmmoForWeapon(attacker.weaponId);
           this.reloading = false;
           this.refreshViewmodel(attacker.weaponId, attacker.camoId);
         }
 
-        // Kill feed
         this.killFeed.unshift({
           id: this.killFeedSeq++,
           killerName: attacker.name,
@@ -1121,7 +1204,6 @@ export class GameEngine {
         });
         if (this.killFeed.length > 6) this.killFeed.pop();
 
-        // Medals for local player
         if (attacker.isLocal) {
           this.evaluateMedals(attacker, headshot);
         }
@@ -1160,14 +1242,14 @@ export class GameEngine {
   private throwGrenade(owner: PlayerState): void {
     const dir = new THREE.Vector3(0, 0, -1).applyQuaternion(this.camera.quaternion).normalize();
     const startPos = this.camera.position.clone().addScaledVector(dir, 0.7);
-    const vel = dir.multiplyScalar(17.5).add(new THREE.Vector3(0, 4.2, 0));
+    const vel = dir.multiplyScalar(18.5).add(new THREE.Vector3(0, 4.5, 0));
 
     const mesh = new THREE.Mesh(
       new THREE.SphereGeometry(0.14, 10, 8),
       new THREE.MeshStandardMaterial({
         color: 0x3b4d3b,
         emissive: 0xff3b30,
-        emissiveIntensity: 0.75,
+        emissiveIntensity: 1.0,
         metalness: 0.6,
         roughness: 0.4
       })
@@ -1190,19 +1272,29 @@ export class GameEngine {
     this.sound.playExplosion(g.pos.distanceTo(this.camera.position));
 
     const owner = this.players.get(g.ownerId);
-    const blastRadius = 9.0;
+    const blastRadius = 9.5;
     for (const p of this.players.values()) {
       if (!p.alive) continue;
-      const dist = Math.hypot(p.x - g.pos.x, p.y + 1.0 - g.pos.y, p.z - g.pos.z);
+      const dx = p.x - g.pos.x;
+      const dz = p.z - g.pos.z;
+      const dist = Math.hypot(dx, p.y + 1.0 - g.pos.y, dz);
       if (dist < blastRadius) {
         if (owner && (p.id === owner.id || this.modeManager!.isEnemy(owner, p))) {
-          const dmg = Math.round(115 * (1 - dist / blastRadius));
+          const falloff = 1 - dist / blastRadius;
+          const dmg = Math.round(120 * falloff);
           this.applyDamage(owner, p, dmg, false, 'ar_vx47');
+          // Physical blast knockback impulse on local player
+          if (p.isLocal && dist > 0.1) {
+            this.localBody.vx += (dx / dist) * 11 * falloff;
+            this.localBody.vz += (dz / dist) * 11 * falloff;
+            this.localBody.vy += 5.5 * falloff;
+            this.localBody.onGround = false;
+          }
         }
       }
     }
     if (g.pos.distanceTo(this.camera.position) < 16) {
-      this.screenShake = Math.min(1.2, this.screenShake + 0.7);
+      this.screenShake = Math.min(1.2, this.screenShake + 0.75);
     }
   }
 }

@@ -46,6 +46,11 @@ export class HUD {
 
       <div class="hitmarker" id="hud-hitmarker"></div>
 
+      <div class="respawn-banner" id="hud-lock-hint" style="display:none;border-color:var(--cyan);top:68%;">
+        <div style="font-size:13px;font-weight:900;color:var(--cyan);letter-spacing:0.12em;">CLICK ANYWHERE TO LOCK MOUSE & ENGAGE</div>
+        <div style="font-size:11px;color:var(--text-dim);margin-top:4px;">SHIFT+C TO SLIDE · G FRAG · R RELOAD · TAB SCOREBOARD</div>
+      </div>
+
       <div class="respawn-banner" id="hud-respawn" style="display:none"></div>
 
       <div class="hud-bottom-left">
@@ -111,10 +116,17 @@ export class HUD {
     }, 2200);
   }
 
-  public update(snap: HudSnapshot, showScoreboard: boolean, showFps: boolean): void {
+  public update(
+    snap: HudSnapshot,
+    showScoreboard: boolean,
+    showFps: boolean,
+    needsPointerLock = false
+  ): void {
     const mode = MODES[snap.modeId];
 
-    // Top scores & timer
+    const lockHint = this.root.querySelector('#hud-lock-hint') as HTMLElement;
+    lockHint.style.display = needsPointerLock && snap.alive ? 'block' : 'none';
+
     const alphaEl = this.root.querySelector('#hud-alpha') as HTMLElement;
     const bravoEl = this.root.querySelector('#hud-bravo') as HTMLElement;
     const timerEl = this.root.querySelector('#hud-timer') as HTMLElement;
@@ -131,11 +143,9 @@ export class HUD {
     const secs = Math.floor(snap.timeRemaining % 60);
     timerEl.textContent = `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
 
-    // Meta line
     const metaEl = this.root.querySelector('#hud-meta') as HTMLElement;
     metaEl.textContent = `${MAPS[snap.mapId].name.toUpperCase()} · ${mode.shortName} · ${snap.networkStatus}${showFps ? ` · ${snap.fps} FPS` : ''}`;
 
-    // Domination zone badges
     const zonesEl = this.root.querySelector('#hud-zones') as HTMLElement;
     if (snap.zones.length > 0) {
       zonesEl.innerHTML = snap.zones
@@ -148,7 +158,6 @@ export class HUD {
       zonesEl.innerHTML = '';
     }
 
-    // Vitals
     const hpEl = this.root.querySelector('#hud-hp') as HTMLElement;
     const hpFill = this.root.querySelector('#hud-hp-fill') as HTMLElement;
     hpEl.textContent = `${snap.hp}`;
@@ -156,7 +165,6 @@ export class HUD {
     hpFill.style.width = `${hpPct}%`;
     hpFill.classList.toggle('low', hpPct <= 30);
 
-    // Weapon & Ammo
     (this.root.querySelector('#hud-weapon') as HTMLElement).textContent =
       snap.reloading ? `RELOADING ${Math.round(snap.reloadProgress * 100)}%` : snap.weapon.name.toUpperCase();
     (this.root.querySelector('#hud-mag') as HTMLElement).textContent =
@@ -164,9 +172,8 @@ export class HUD {
     (this.root.querySelector('#hud-res') as HTMLElement).textContent =
       snap.weapon.slot === 'melee' ? 'MELEE' : `${snap.reserve}`;
     (this.root.querySelector('#hud-frag') as HTMLElement).textContent =
-      `[G] FRAG x${snap.grenades}  |  [1-3] SWAP  |  [B] LOADOUT`;
+      `[G] FRAG x${snap.grenades}  |  [SHIFT+C] SLIDE  |  [B] LOADOUT`;
 
-    // Sniper Scope & Dynamic Crosshair
     const scopeEl = this.root.querySelector('#hud-scope') as HTMLElement;
     const chEl = this.root.querySelector('#hud-crosshair') as HTMLElement;
     const scoped = snap.isAds && snap.weapon.isScoped;
@@ -191,7 +198,6 @@ export class HUD {
     right.style.cssText = `width:${len}px;height:${thick}px;left:${gap}px;top:${-thick / 2}px;`;
     dot.style.display = this.crosshairStyle === 'cross' ? 'none' : 'block';
 
-    // Respawn banner
     const respEl = this.root.querySelector('#hud-respawn') as HTMLElement;
     if (!snap.alive) {
       respEl.style.display = 'block';
@@ -200,7 +206,6 @@ export class HUD {
       respEl.style.display = 'none';
     }
 
-    // Kill feed
     const kfEl = this.root.querySelector('#hud-killfeed') as HTMLElement;
     kfEl.innerHTML = snap.killFeed
       .map((k) => {
@@ -210,10 +215,8 @@ export class HUD {
       })
       .join('');
 
-    // Radar / Minimap
     this.drawRadar(snap);
 
-    // Scoreboard (Tab)
     const sbEl = this.root.querySelector('#hud-scoreboard') as HTMLElement;
     if (showScoreboard) {
       sbEl.style.display = 'block';
@@ -260,7 +263,6 @@ export class HUD {
     ctx.fillStyle = 'rgba(8, 14, 26, 0.9)';
     ctx.fillRect(0, 0, w, h);
 
-    // Radar rings
     ctx.strokeStyle = 'rgba(148, 179, 214, 0.16)';
     ctx.lineWidth = 1;
     [22, 44, 62].forEach((r) => {
@@ -281,7 +283,6 @@ export class HUD {
       return [cx + rx * scale, cy + rz * scale];
     };
 
-    // Capture zones
     for (const z of snap.zones) {
       const [rx, ry] = toRadar(z.x, z.z);
       ctx.fillStyle = z.owner === 'alpha' ? '#00e5ff' : z.owner === 'bravo' ? '#ff4655' : '#f8fafc';
@@ -289,7 +290,6 @@ export class HUD {
       ctx.fillText(z.id, rx - 3, ry + 3);
     }
 
-    // Other players
     for (const p of snap.players) {
       if (p.isLocal || !p.alive) continue;
       const [rx, ry] = toRadar(p.x, p.z);
@@ -301,7 +301,6 @@ export class HUD {
       ctx.fill();
     }
 
-    // Local player arrow
     ctx.fillStyle = '#22c55e';
     ctx.beginPath();
     ctx.moveTo(cx, cy - 6);

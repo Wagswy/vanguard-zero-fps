@@ -15,7 +15,8 @@ const engine = new GameEngine(canvas, touchLayer, {
   onHudUpdate: (snap) => {
     hud.setVisible(true);
     hud.setCrosshairStyle(engine.settings.crosshair);
-    hud.update(snap, engine.input.isScoreboardHeld(), engine.settings.showFps);
+    const needsLock = !engine.input.pointerLocked && !engine.paused && !engine.input.isTouchDevice;
+    hud.update(snap, engine.input.isScoreboardHeld(), engine.settings.showFps, needsLock);
   },
   onHitmarker: (headshot, kill) => hud.triggerHitmarker(headshot, kill),
   onDamageTaken: (angleRad) => hud.triggerDamage(angleRad),
